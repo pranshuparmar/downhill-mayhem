@@ -236,7 +236,8 @@ difficulty, touch or desktop), a win, a personal best, a top grade, a photo
 finish, first boost, first trick, a three-trick combo, a rival decked, a payback
 taken, a crash, a challenge link arrived at, copied, beaten or missed, a
 result card saved or shared, and the multiplayer lobby being opened, a room created,
-opened to anyone or joined, a search for an open room, an invite sent, a connection refused, and an online race started or finished
+opened to anyone or joined, a search for an open room, an invite sent, a connection refused, and an online race started
+(and whether anyone else was in it) or finished
 (never the room code or anybody's name) — via [GoatCounter](https://www.goatcounter.com/):
 cookieless, no identifier stored in the browser, and nothing about you kept. It is
 a thin wrapper that silently no-ops when the counter is blocked or unavailable, so

@@ -361,7 +361,7 @@ function boardTick(){
   paint();
 }
 async function openOwn(){ await enterRoom(newCode(),true); if(!iHost()) return;
-  autoRoom=true; lob.open=true; boardOn(); pushLobby(); }
+  autoRoom=true; lob.open=true; TRACK('mp-room-opened'); boardOn(); pushLobby(); }
 // Strangers can't nudge a host who wandered off, so an open room runs itself:
 // 20 s after a second rider shows up, and 15 s after everybody is home.
 function autoStart(){
@@ -404,6 +404,7 @@ function beginRace(go){
   hidePanel();
   NET=makeRace(go);
   TRACK('mp-race-started');
+  if(go.slots.some(s=>s.h&&s.h!==me)) TRACK('mp-race-with-people');   // not just a host and the AI
   TRACK(IS_TOUCH?'started-touch':'started-desktop'); TRACK('race-started-'+MODE); TRACK('race-started-'+DIFF_ID);
 }
 

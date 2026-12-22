@@ -426,7 +426,10 @@
      portals embed it that way, and the embedding page shows up as the referrer.
 
      count.js loads async, so events fired before it lands are queued and
-     flushed once it is ready; if it never arrives the queue is quietly dropped.
+     sent once it is ready; if it never arrives the queue is quietly dropped.
+     GoatCounter refuses more than 4 hits a second from one visitor (a 429 that
+     sendBeacon cannot see), and a finish line alone is worth half a dozen, so
+     hits go out one at a time, GAP ms apart, never in a burst.
      Each event counts at most ONCE per page load — the interesting figures are
      per-visit ratios (started vs finished vs won), not repeat presses.
 
@@ -435,7 +438,7 @@
 <script>
 window.TRACK=(function(){
   var ENDPOINT='https://downhill-mayhem.goatcounter.com/count';
-  var seen={}, queue=[], timer=null, tries=0;
+  var GAP=350, seen={}, queue=[], timer=null, tries=0, last=0;
   function isLocal(){
     try{
       if(location.protocol==='file:') return true;
@@ -454,15 +457,26 @@ window.TRACK=(function(){
     s.onerror=function(){ queue.length=0; };   // blocked: stop caring
     (document.head||document.documentElement).appendChild(s);
   }
-  function flush(){
-    var gc=window.goatcounter;
-    if(!gc||typeof gc.count!=='function') return false;
-    while(queue.length){
-      try{ gc.count({ path:queue.shift(), event:true }); }
-      catch(e){ /* counting must never surface an error into the game */ }
-    }
-    return true;
+  function counter(){ var gc=window.goatcounter; return gc&&typeof gc.count==='function'?gc:null; }
+  function send(gc){
+    last=Date.now();
+    try{ gc.count({ path:queue.shift(), event:true }); }
+    catch(e){ /* counting must never surface an error into the game */ }
   }
+  function pump(){
+    timer=null;
+    if(!queue.length) return;
+    var gc=counter();
+    if(!gc){ if(++tries<15) timer=setTimeout(pump,1000); return; }
+    if(!last) last=Date.now();             // count.js has just sent the visit itself
+    var wait=last+GAP-Date.now();
+    if(wait<=0||wait>GAP){ send(gc); wait=GAP; }
+    if(queue.length) timer=setTimeout(pump,wait);
+  }
+  // leaving with hits still waiting: there is no later, so send what is left
+  window.addEventListener('pagehide',function(){
+    var gc=counter(); if(gc) while(queue.length) send(gc);
+  });
   return function(name){
     if(!name||seen[name]) return;
     seen[name]=1;
@@ -472,10 +486,7 @@ window.TRACK=(function(){
     (window.TRACKED||(window.TRACKED=[])).push(name);
     if(LOCAL) return;   // local/offline: recorded for inspection, never sent
     queue.push(name);
-    if(flush()||timer) return;
-    timer=setInterval(function(){
-      if(flush()||++tries>=15){ clearInterval(timer); timer=null; }
-    },1000);
+    if(!timer) pump();
   };
 })();
 </script>
@@ -1938,9 +1949,10 @@ function tryStrike(attacker,kind){
         :(kind==='kick'?'BOOT!':'POW!'),'pow');
     }
     if(isHuman(attacker)&&!isHuman(best)&&!best.remote) holdGrudge(best,attacker);
-    if(attacker.isPlayer&&!isHuman(best)){
-      if(!DEMO){ TRACK('rival-decked');        // did they ever discover the fists?
-        setTimeout(()=>{ if(best.revengeT>0) popup(best.def.name+' WANTS REVENGE!','down'); },700); }
+    if(attacker.isPlayer&&!DEMO){
+      TRACK('rival-decked');        // did they ever discover the fists?
+      if(!isHuman(best))
+        setTimeout(()=>{ if(best.revengeT>0) popup(best.def.name+' WANTS REVENGE!','down'); },700);
     }
     if(isHuman(best)){
       best.struckT=gameTime;
