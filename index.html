@@ -450,6 +450,10 @@ window.TRACK=(function(){
   }
   var LOCAL=isLocal();
   if(!LOCAL){   // real deployment only: load the counter (this also counts the visit)
+    // a challenge link is a visit to the same page, not a page of its own:
+    // drop ?c=… from the counted path ('arrived-with-challenge' records it)
+    window.goatcounter={ path:function(p){
+      return p.replace(/([?&])c=[^&]*(&|$)/,function(m,lead,tail){ return tail?lead:''; }); } };
     var s=document.createElement('script');
     s.async=true; s.src='https://gc.zgo.at/count.js';
     s.setAttribute('data-goatcounter',ENDPOINT);
