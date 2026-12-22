@@ -126,6 +126,8 @@
     box-shadow:0 0 15px rgba(255,210,63,.5), 3px 3px 0 rgba(0,0,0,.55); }
   .dailyRow .k { font-size:11px; color:#9fb4c8; }
   .dailyRow.active .k { color:#ffd23f; }
+  .dailyRow.multi { margin-top:8px; border-color:rgba(89,255,122,.5); background:rgba(24,92,48,.30); }
+  .dailyRow.multi a { color:#ffd23f; }
   #ghLink { color:#ffd23f; text-decoration:none; pointer-events:auto; }
   #ghLink:hover { text-decoration:underline; }
   #modeTag { position:absolute; top:50px; left:50%; transform:translateX(-50%) skewX(-6deg); font-size:14px; color:#ffd23f; }
@@ -287,6 +289,13 @@
     .selRow { margin-top:5px; }
     .dailyRow { margin-top:7px; padding:5px 14px; font-size:13px; }
   }
+  /* phones in landscape: every row has to fit in ~340px */
+  @media (max-height:440px){
+    #logo .l1 { font-size:min(8vw,44px); } #logo .l2 { font-size:min(10vw,58px); }
+    #pressEnter { margin-top:7px; }
+    .selRow { margin-top:3px; font-size:14px; }
+    .dailyRow, .dailyRow.multi { margin-top:5px; padding:4px 12px; }
+  }
 </style>
 </head>
 <body>
@@ -336,6 +345,7 @@
     <div id="selMountain" class="selRow"></div>
     <div id="selDiff" class="selRow"></div>
     <div id="selDaily" class="dailyRow"></div>
+    <div id="selMulti" class="dailyRow multi"></div>
     <div id="foot"><a id="ghLink" href="https://github.com/pranshuparmar/downhill-mayhem" target="_blank" rel="noopener">★ github.com/pranshuparmar/downhill-mayhem</a><br>
       Fan-made tribute. Not affiliated with Sony. No original game assets used. · All geometry, textures &amp; audio generated at runtime · three.js r128 (MIT) bundled</div>
   </div>
@@ -897,6 +907,37 @@ const AudioSys={
   }
 };
 
+// ------------------------------------------------------------ multiplayer seam
+// The offline game never needs any of this. MP is the lobby module, fetched
+// from multiplayer.js the first time somebody asks for it; NET is the live
+// networked race and is null in every single-player moment, so every
+// `if(NET)` further down is simply skipped when you ride alone.
+const MP_BUILD=1;              // bump whenever multiplayer.js / trystero.min.js change (cache-buster)
+let MP=null, NET=null, mpLoading=false;
+function isHuman(r){ return r.isPlayer||r.human; }
+// who an AI rider measures itself against: you — or, online, its assigned human
+function rivalOf(r){ return NET?NET.rivalOf(r):player; }
+// the audible wind-up warning belongs to whoever is about to be hit
+function warnFoe(o){ if(o.isPlayer) AudioSys.tell(); else if(NET) NET.tell(o); }
+function roomFromHash(){ const m=/^#room=([a-z0-9]{4,12})$/i.exec(location.hash); return m?m[1].toUpperCase():''; }
+function openMultiplayer(code){
+  if(MP){ MP.show(code); return; }
+  if(mpLoading) return;
+  mpLoading=true; refreshTitle();
+  const load=src=>new Promise((ok,bad)=>{ const s=document.createElement('script');
+    s.src=src+'?v='+MP_BUILD; s.onload=ok; s.onerror=bad; document.head.appendChild(s); });
+  load('trystero.min.js').then(()=>load('multiplayer.js')).then(()=>{
+    mpLoading=false; refreshTitle(); MP.show(code);
+  }).catch(()=>{
+    // a lone downloaded index.html: single-player is all in here, but racing
+    // other people lives in the two files next to the hosted copy
+    mpLoading=false;
+    document.getElementById('selMulti').innerHTML='👥 MULTIPLAYER didn’t load — '
+      +'<a href="https://pranshuparmar.github.io/downhill-mayhem/'+(code?'#room='+code:'')+'" target="_blank" rel="noopener">play it on the hosted game</a>';
+  });
+}
+window.addEventListener('hashchange',()=>{ const c=roomFromHash(); if(c&&!NET) openMultiplayer(c); });
+
 // ------------------------------------------------------------ input --------
 const keys={};
 // action presses are buffered briefly (0.25 s) instead of dropped, so a tap a
@@ -908,6 +949,7 @@ const KEYMAP={ KeyW:'pedal',ArrowUp:'pedal', KeyS:'brake',ArrowDown:'brake',
   KeyA:'left',ArrowLeft:'left', KeyD:'right',ArrowRight:'right',
   ShiftLeft:'boost',ShiftRight:'boost' };
 window.addEventListener('keydown',e=>{
+  if(MP&&MP.open){ MP.key(e); return; }   // the lobby owns the keyboard while it is up
   if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)) e.preventDefault();
   AudioSys.ensure();
   // paused: the first key only resumes — swallowed so 'M'/'R'/tricks don't
@@ -923,6 +965,7 @@ window.addEventListener('keydown',e=>{
   // mode keys SWAP the selection but stay on the title — auto-starting here
   // meant a stray tap/keypress silently raced you onto the wrong mountain
   else if(e.code==='KeyD'&&DEMO) selectDaily();
+  else if(e.code==='KeyP'&&DEMO) openMultiplayer();
   else if(e.code==='KeyC'&&DEMO) setMode('classic');
   else if(e.code==='ArrowLeft'&&DEMO) cycleMountain(-1);
   else if(e.code==='ArrowRight'&&DEMO) cycleMountain(1);
@@ -970,7 +1013,9 @@ function setPaused(on){
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden){
     if(AudioSys.ctx) AudioSys.ctx.suspend().catch(()=>{});
-    if(!DEMO&&(state==='racing'||state==='countdown')&&player&&!player.finished) setPaused(true);
+    // a shared race can't pause for one rider: let go of the bars and coast
+    if(NET){ for(const k in keys) keys[k]=false; clearTouchBoost(); }
+    else if(!DEMO&&(state==='racing'||state==='countdown')&&player&&!player.finished) setPaused(true);
   } else if(!PAUSED&&AudioSys.ctx) AudioSys.ctx.resume().catch(()=>{});
 });
 // on touch in portrait the ROTATE overlay owns the screen (it sits above the
@@ -1554,7 +1599,9 @@ function makeRider(def,idx){
     // crash/combat
     crashed:false, crashT:0, invuln:0, crashSpinX:0, crashSpinY:0,
     punchAnimT:-1, kickAnimT:-1, strikeKind:'punch', strikeSide:1, windupT:-1, windupTarget:null,
-    punchCd:idx===0?0:3+idx*1.7,
+    punchCd:idx===0?0:3+idx*1.7, struckT:-99, crashN:0,
+    // online only: another person's rider / simulated on another machine / who to hunt
+    human:false, remote:false, huntWho:null,
     // ai
     phase:Math.random()*6.28, wf:0.25+Math.random()*0.3, wamp:1.2+Math.random()*1.6,
     lineBias:(Math.random()*2-1)*3.2, reactT:0.08+Math.random()*0.3, pedalPhase:0,
@@ -1581,7 +1628,7 @@ function buildGhost(){
 }
 function updateGhost(){
   if(!ghostViz) return;
-  const on=ghostShow&&ghostData&&state==='racing'&&!FAST&&!DEMO;
+  const on=ghostShow&&ghostData&&state==='racing'&&!FAST&&!DEMO&&!NET;
   if(!on){ ghostViz.root.visible=false; return; }
   const n=Math.floor(ghostData.length/3);
   const T=raceTime/GHOST_DT;
@@ -1603,7 +1650,7 @@ function groundSlopeVy(r){
 }
 function crashRider(r,cause){
   if(r.crashed||r.invuln>0||r.finished||state!=='racing'&&state!=='finished') return false;
-  r.crashed=true; r.crashT=0; r.trick=null; r.pendingMeter=0; r.pendingNames.length=0; r.chain=0;
+  r.crashed=true; r.crashT=0; r.crashN++; r.trick=null; r.pendingMeter=0; r.pendingNames.length=0; r.chain=0;
   r.boosting=false; r.windupT=-1;
   r.meter*=0.4;   // crashing dumps most of your adrenaline
   r.vs*=0.35; r.vy=Math.min(r.vy,1.5);
@@ -1848,8 +1895,17 @@ function riderStep(r,dt){
 }
 
 // ------------------------------------------------------------ combat -------
-let lastAIPunchOnPlayer=-99;
 const STATS={ aiTricks:0, punchesLanded:0, aiKick:0, aiPunch:0 };
+function holdGrudge(r,who){
+  r.grudge=true;                        // they'll remember that
+  r.revengeT=REVENGE_HUNT_T*DIFF.rev;   // the race can wait — payback first
+  r.huntWho=who;
+}
+function tookPayback(from){
+  RACE_STATS.paybacks++; RACE_STATS.avenger=from.def.name;
+  if(!DEMO){ TRACK('took-payback');      // …and did the vendetta ever land on them
+    setTimeout(()=>popup(from.def.name+' GOT PAYBACK!','down'),650); }
+}
 // kind: 'punch' (grounded) or 'kick' (works mid-air; air strikes pay bonus meter)
 function tryStrike(attacker,kind){
   let best=null,bestD=99;
@@ -1862,12 +1918,15 @@ function tryStrike(attacker,kind){
   attacker.strikeSide=best?(Math.sign(best.lat-attacker.lat)||1)
     :((attacker.inp&&attacker.inp.steer)?Math.sign(attacker.inp.steer):(attacker.strikeSide||1));
   if(kind==='kick') attacker.kickAnimT=0; else attacker.punchAnimT=0;
+  if(NET) NET.swing(attacker,kind);
   const nearPlayer=attacker.isPlayer||Math.abs(attacker.s-player.s)<40;
   if(best){
     STATS.punchesLanded++;
     const side=attacker.strikeSide;
-    best.vlat+=side*(kind==='kick'?4.5:3);
-    crashRider(best,kind==='kick'?'kicked':'punched');   // the victim feels (and reads) which one it was
+    // the victim feels (and reads) which one it was — on their own machine,
+    // when that rider is being ridden somewhere else
+    if(best.remote) NET.strike(attacker,best,kind,side);
+    else { best.vlat+=side*(kind==='kick'?4.5:3); crashRider(best,kind==='kick'?'kicked':'punched'); }
     if(!DEMO&&(attacker.isPlayer||best.isPlayer)) hitStopT=0.075;  // a landed hit crunches time
     if(attacker.isPlayer) RACE_STATS.decked++;
     if(nearPlayer||best.isPlayer) AudioSys.strikeLand(attacker.isPlayer||best.isPlayer?1:0.5,kind);
@@ -1878,19 +1937,16 @@ function tryStrike(attacker,kind){
       popup(air?('AIR STRIKE! +'+gain):boosting?('BOOST STRIKE! +'+gain)
         :(kind==='kick'?'BOOT!':'POW!'),'pow');
     }
-    if(attacker.isPlayer&&!best.isPlayer){
-      best.grudge=true;                        // they'll remember that
-      best.revengeT=REVENGE_HUNT_T*DIFF.rev;   // the race can wait — payback first
+    if(isHuman(attacker)&&!isHuman(best)&&!best.remote) holdGrudge(best,attacker);
+    if(attacker.isPlayer&&!isHuman(best)){
       if(!DEMO){ TRACK('rival-decked');        // did they ever discover the fists?
         setTimeout(()=>{ if(best.revengeT>0) popup(best.def.name+' WANTS REVENGE!','down'); },700); }
     }
-    if(best.isPlayer){
-      lastAIPunchOnPlayer=gameTime;
+    if(isHuman(best)){
+      best.struckT=gameTime;
       if(attacker.revengeT>0){                 // debt settled — back to racing
         attacker.revengeT=0;
-        RACE_STATS.paybacks++; RACE_STATS.avenger=attacker.def.name;
-        if(!DEMO){ TRACK('took-payback');      // …and did the vendetta ever land on them
-          setTimeout(()=>popup(attacker.def.name+' GOT PAYBACK!','down'),650); }
+        if(best.isPlayer) tookPayback(attacker);
       }
     }
     return true;
@@ -1905,8 +1961,11 @@ function pairCollisions(dt){
     const ds=b.s-a.s, dl=b.lat-a.lat;
     if(Math.abs(ds)<1.7&&Math.abs(dl)<1.0&&Math.abs(a.y-b.y)<1.2){
       const push=(1.0-Math.abs(dl))*6*dt, sgn=dl>=0?1:-1;
-      a.vlat-=sgn*push; b.vlat+=sgn*push;
-      const dv=(b.vs-a.vs)*0.12; a.vs+=dv; b.vs-=dv;
+      // each machine only shoves the riders it simulates; the other side of a
+      // cross-network shove is worked out over there from the same positions
+      const dv=(b.vs-a.vs)*0.12;
+      if(!a.remote){ a.vlat-=sgn*push; a.vs+=dv; }
+      if(!b.remote){ b.vlat+=sgn*push; b.vs-=dv; }
     }
   }
 }
@@ -1961,19 +2020,20 @@ function aiThink(r,dt){
   if(r.finished){ inp.brake=1; return; }
   if(r.reactT>0){ r.reactT-=dt; return; }
   if(r.crashed) return;
+  const foe=rivalOf(r);   // you — or, online, the human this rider is paired with
 
   // rubber-band vs player: help saturates within half a straight, so the pack
   // stays glued to a clean leader instead of settling far behind; only a light
   // leash on leaders — nobody waits for a rider who isn't racing. All knobs
   // come from the active difficulty.
-  const gap=player.s-r.s;
+  const gap=foe.s-r.s;
   r.rubber=gap>=0?clamp(gap/DIFF.rubSat,0,1)*DIFF.rubP:clamp(gap/160,-1,0)*DIFF.leash;
   // comeback company: when the player runs dead last but is still racing,
   // the two riders nearest ahead soft-pedal just enough to stay in sight —
   // the leaders race on, so the podium fight is untouched. Players who are
   // giving up (crash-looping, or 2+ minutes in) get left behind for real.
-  if(!DEMO&&DIFF.company&&gap<-70&&raceTime<120&&RACE_STATS.crashes<6&&!r.finished){
-    const ahead=riders.filter(o=>!o.isPlayer&&!o.finished&&o.s>player.s);
+  if(!DEMO&&DIFF.company&&gap<-70&&raceTime<120&&foe.crashN<6&&!r.finished){
+    const ahead=riders.filter(o=>o!==foe&&!o.finished&&o.s>foe.s);
     if(ahead.length===riders.length-1){
       ahead.sort((a,b)=>a.s-b.s);
       if(r===ahead[0]||r===ahead[1]) r.rubber=Math.min(r.rubber,-0.28);
@@ -1984,7 +2044,7 @@ function aiThink(r,dt){
   // until payback lands — or the hunt goes stale, or the line is too close
   if(r.revengeT>0){
     r.revengeT-=dt;
-    if(player.finished||r.s>FINISH_S-100) r.revengeT=0;  // the line settles all scores
+    if(foe.finished||r.s>FINISH_S-100) r.revengeT=0;  // the line settles all scores
   }
   const hunting=r.revengeT>0;
   // blood in the nostrils — floor clamped: past 1.0 the corner-grip bonus
@@ -2006,12 +2066,12 @@ function aiThink(r,dt){
     // player — the strike logic swings the instant you're in reach. Deck a
     // BRUTAL rival and they punish you AND stay in the race.
     if(aiBoostWant(r,maxV,cAhead,true)) inp.boost=true;
-    target=player.lat;
+    target=foe.lat;
   } else if(hunting){
     // run the player down — feathering the approach so they don't blow past —
     // then creep into arm's reach; if overshot, stall and wait (grudges are patient)
     if(gap>2.5){
-      const closeV=player.vs+1.5*DIFF.rev+gap*0.55;
+      const closeV=foe.vs+1.5*DIFF.rev+gap*0.55;
       if(r.vs>closeV){ inp.brake=1; inp.pedal=0; }
       else if(gap>3&&aiBoostWant(r,maxV,cAhead,true)) inp.boost=true;
     }
@@ -2021,11 +2081,11 @@ function aiThink(r,dt){
       // closing rate, never the absolute speed, so a moving player gets run
       // down mid-race and a parked one still isn't overshot (gravity means
       // a waiting hunter rides the brake to hold station)
-      const want=gap>1.2?player.vs+Math.min(2.8*DIFF.rev,Math.max(0.8,gap*1.1)):player.vs;
+      const want=gap>1.2?foe.vs+Math.min(2.8*DIFF.rev,Math.max(0.8,gap*1.1)):foe.vs;
       inp.pedal=r.vs<want-0.4?1:0; inp.brake=r.vs>want+0.4?1:0;
     }
     // steer straight onto the player's handlebars
-    target=player.lat;
+    target=foe.lat;
   } else {
     // racing line: cut inside + personal line + wander (a chasing rider locks
     // in and stops meandering)
@@ -2042,7 +2102,7 @@ function aiThink(r,dt){
     for(const o of riders){
       if(o===r||o.crashed||o.finished) continue;
       const ds=o.s-r.s;
-      if(ds>-3&&ds<0.5&&Math.abs(o.lat-r.lat)<1.5&&(o.windupT>=0||(o.isPlayer&&r.punchCd>0.4)))
+      if(ds>-3&&ds<0.5&&Math.abs(o.lat-r.lat)<1.5&&(o.windupT>=0||(isHuman(o)&&r.punchCd>0.4)))
         target+=(r.lat>=o.lat?2.2:-2.2);
     }
     // bank a chest, then spend it in a real surge on a straight, a ramp run-up
@@ -2122,6 +2182,7 @@ function aiThink(r,dt){
       if(t&&!t.crashed&&t.invuln<=0&&Math.abs(t.s-r.s)<PUNCH_S&&Math.abs(t.lat-r.lat)<PUNCH_LAT){
         tryStrike(r,r.strikeKind);
       } else { if(r.strikeKind==='kick') r.kickAnimT=0; else r.punchAnimT=0;
+        if(NET) NET.swing(r,r.strikeKind);
         if(Math.abs(r.s-player.s)<40) AudioSys.whoosh(); }
       r.punchCd=(r.revengeT>0?0.7+Math.random()*0.5:r.grudge?2.5+Math.random()*2:4+Math.random()*3)*DIFF.cd;
     }
@@ -2129,28 +2190,28 @@ function aiThink(r,dt){
     if(hunting){
       // revenge doesn't hesitate — swing the moment they're in reach, and the
       // harder the difficulty the snappier the swing (the tell still plays)
-      const dsP=Math.abs(player.s-r.s), dlP=Math.abs(player.lat-r.lat);
-      if(dsP<2.0&&dlP<1.3&&Math.abs(player.y-r.y)<PUNCH_DY
-         &&!player.crashed&&player.invuln<=0&&!player.finished){
-        r.windupT=0; r.windupTarget=player; r.strikeKind=Math.random()<0.5?'kick':'punch';
+      const dsP=Math.abs(foe.s-r.s), dlP=Math.abs(foe.lat-r.lat);
+      if(dsP<2.0&&dlP<1.3&&Math.abs(foe.y-r.y)<PUNCH_DY
+         &&!foe.crashed&&foe.invuln<=0&&!foe.finished){
+        r.windupT=0; r.windupTarget=foe; r.strikeKind=Math.random()<0.5?'kick':'punch';
         STATS[r.strikeKind==='kick'?'aiKick':'aiPunch']++;
         r.windupDur=Math.max(0.26,0.45/DIFF.rev);
-        r.strikeSide=Math.sign(player.lat-r.lat)||1;
-        AudioSys.tell();
+        r.strikeSide=Math.sign(foe.lat-r.lat)||1;
+        warnFoe(foe);
       }
     } else {
       for(const o of riders){
         if(o===r||o.crashed||o.invuln>0||o.finished) continue;
         const ds=Math.abs(o.s-r.s), dl=Math.abs(o.lat-r.lat);
         if(ds<2.0&&dl<1.3&&Math.abs(o.y-r.y)<PUNCH_DY){
-          const isP=o.isPlayer;
-          if(isP&&gameTime-lastAIPunchOnPlayer<2) continue;
+          const isP=isHuman(o);
+          if(isP&&gameTime-o.struckT<2) continue;
           if(Math.random()<r.def.aggr*(isP?(r.grudge?4:2.6):0.45*(1-r.rubber))*DIFF.aggr*dt*2.2){
             r.windupT=0; r.windupTarget=o; r.strikeKind=Math.random()<0.45?'kick':'punch';  // mix punches and kicks, not just jabs
             STATS[r.strikeKind==='kick'?'aiKick':'aiPunch']++;
             r.windupDur=0.45;
             r.strikeSide=Math.sign(o.lat-r.lat)||1;   // cock the swing on the victim's side
-            if(isP) AudioSys.tell();   // audible warning when you're the target
+            if(isP) warnFoe(o);   // audible warning when you're the target
             break;
           }
         }
@@ -2230,7 +2291,7 @@ try{
 }catch(e){ CHAL=null; }
 // competing = same course AND same difficulty; switching either leaves the
 // challenge waiting (indicated, never blocked)
-function challengeActive(){ return CHAL&&CHAL.seed===CUR_SEED&&CHAL.diff===DIFF_ID; }
+function challengeActive(){ return !NET&&CHAL&&CHAL.seed===CUR_SEED&&CHAL.diff===DIFF_ID; }
 function chalCode(t){ return 'x-'+CUR_SEED+'-'+t.toFixed(2)+'-'+DIFF_ID; }
 function challengeLink(t){
   const base=location.href.split('?')[0].split('#')[0];
@@ -2253,12 +2314,15 @@ function setDiff(id){
 }
 
 function goTitle(){
+  if(NET){ NET.quit(); return; }   // online, "home" is the lobby
   setPaused(false);   // never strand the pause overlay over the title
   AudioSys.stopMusic();
   refreshTitle();
   startDemoRace();
 }
 function refreshTitle(){
+  document.getElementById('selMulti').innerHTML=mpLoading?'👥 <b>MULTIPLAYER</b> · loading…'
+    :'👥 <b>MULTIPLAYER</b> · race your friends live'+(IS_TOUCH?' <span class="k">TAP</span>':' <span class="k">PRESS P</span>');
   const be=document.getElementById('bestLine');
   be.textContent=BEST.time?('YOUR BEST · '+fmtTime(BEST.time)):(MODE==='daily'?'NO TIME SET TODAY — BE FIRST':'');
   const cl=document.getElementById('chalLine');
@@ -2318,7 +2382,7 @@ function resetRiders(){
   for(const r of riders){
     r.s=0; r.lat=START_LATS[r.idx]; r.y=groundHeight(r.s,r.lat);
     r.vs=0; r.vlat=0; r.vy=0; r.grounded=true; r.steerPos=0; r.airTime=0; r.driftT=0; r.wallT=0;
-    r.draftT=0; r.grudge=false; r.revengeT=0;
+    r.draftT=0; r.grudge=false; r.revengeT=0; r.huntWho=null; r.struckT=-99; r.crashN=0;
     r.finished=false; r.finishTime=null; r.racePos=r.idx+1; r.rubber=0;
     r.trick=null; r.trickT=0; r.trickRolled=false; r.chain=0; r.pendingMeter=0; r.pendingNames.length=0;
     r.meter=r.isPlayer?0:DIFF.meter0[0]+Math.random()*(DIFF.meter0[1]-DIFF.meter0[0]);
@@ -2341,6 +2405,8 @@ function resetRiders(){
   camSnap=true;
 }
 function resetRace(){
+  if(NET){ NET.again(); return; }  // online, only the host restarts
+  if(MP&&MP.open) return;          // a pad/tap behind the lobby starts nothing
   DEMO=false;
   setPaused(false);
   // milestones: who actually starts a race, and which mountain/difficulty they
@@ -2364,6 +2430,7 @@ function startDemoRace(){
 }
 function finishRider(r){
   r.finished=true; r.finishTime=raceTime; r.revengeT=0;
+  if(NET) NET.finished(r);
   // the line locks the result in whatever pose you crossed in — end any
   // wipeout or in-progress (unlanded, so unpaid) trick outright
   r.crashed=false; r.trick=null; r.pendingMeter=0; r.pendingNames.length=0;
@@ -2426,7 +2493,7 @@ function updatePositions(){
 function updateRace(dt){
   gameTime+=dt;
   if(state==='countdown'){
-    countT+=dt;
+    countT=NET?NET.countT():countT+dt;   // online everyone counts to the same instant
     const remain=countDur-countT;
     const el=document.getElementById('count');
     if(remain>0){
@@ -2443,7 +2510,7 @@ function updateRace(dt){
     }
   }
   if(state==='racing'||state==='finished'){
-    raceTime+=dt; // race clock keeps running for AI results
+    raceTime=NET?NET.clock():raceTime+dt; // race clock keeps running for AI results
     if(state==='racing'&&!DEMO&&!player.finished&&raceTime>=ghostRec.length/3*GHOST_DT)
       ghostRec.push(player.s,player.lat,player.y);
     if(DEMO) aiThink(player,dt); else playerInput();
@@ -2459,9 +2526,10 @@ function updateRace(dt){
       }
       r.draftT=clamp(r.draftT+(tow?dt/0.5:-dt/0.4),0,1);
     }
-    for(const r of riders){ if(!r.isPlayer) aiThink(r,dt); }
+    for(const r of riders){ if(!r.isPlayer&&!r.remote) aiThink(r,dt); }
     const sub=dt>0.022?2:1, h=dt/sub;
-    for(let k=0;k<sub;k++) for(const r of riders) riderStep(r,h);
+    for(let k=0;k<sub;k++) for(const r of riders) if(!r.remote) riderStep(r,h);
+    if(NET) NET.moveRemotes(dt);
     pairCollisions(dt);
     updatePositions();
     // surface the race drama: every overtake (or lost place) pops
@@ -2484,7 +2552,11 @@ function updateRace(dt){
     }
     // force-finish stragglers long after the player is done
     if(state==='finished'&&player.finishTime!=null&&raceTime>player.finishTime+45){
-      for(const r of riders) if(!r.finished){ r.finished=true; r.finishTime=raceTime; }
+      // (online: only the AI the host is running — people get to ride it out)
+      for(const r of riders) if(!r.finished){
+        if(!NET){ r.finished=true; r.finishTime=raceTime; }
+        else if(!r.remote&&!isHuman(r)) finishRider(r);
+      }
     }
     if(state==='finished'&&!FAST){
       if(resultsShownAt<0) resultsShownAt=gameTime+0.9;
@@ -2513,7 +2585,7 @@ function showResults(){
   order.forEach((r,i)=>{
     const gap=(r.finished&&winner.finished&&r!==winner)?'+'+(r.finishTime-winner.finishTime).toFixed(2):'';
     html+='<tr'+(r.isPlayer?' class="me"':'')+'><td>'+ordinal(i+1)+'</td>'+
-      '<td><span class="chip" style="background:#'+r.color.toString(16).padStart(6,'0')+'"></span>'+r.def.name+'</td>'+
+      '<td><span class="chip" style="background:#'+r.color.toString(16).padStart(6,'0')+'"></span>'+r.def.name+(NET&&!isHuman(r)?' <span style="opacity:.5;font-size:.7em">AI</span>':'')+'</td>'+
       '<td>'+(r.finished?fmtTime(r.finishTime):'—')+'</td><td>'+gap+'</td></tr>';
   });
   document.getElementById('resTable').innerHTML=html;
@@ -2536,7 +2608,8 @@ function showResults(){
   } else chalEl.className='hidden';
   document.getElementById('resRecap').textContent=raceRecap(order,place);
   // on touch the race-again tap arms after a beat — show it arming
-  if(IS_TOUCH){ const ra=document.getElementById('resAgain');
+  if(NET) NET.paintResults();
+  else if(IS_TOUCH){ const ra=document.getElementById('resAgain');
     ra.style.opacity='0.25'; ra.textContent='…';
     setTimeout(()=>{ ra.style.opacity=''; ra.textContent='TAP — RACE AGAIN'; },1700); }
   document.getElementById('chalBtn').style.display=player.finished?'':'none';
@@ -2739,6 +2812,9 @@ function initHud(){
   const sday=document.getElementById('selDaily');
   sday.addEventListener('pointerdown',stopper);
   sday.addEventListener('click',e=>{ e.stopPropagation(); if(DEMO) selectDaily(); });
+  const smp=document.getElementById('selMulti');
+  smp.addEventListener('pointerdown',stopper);
+  smp.addEventListener('click',e=>{ e.stopPropagation(); if(DEMO&&e.target.tagName!=='A') openMultiplayer(); });
   document.getElementById('ghLink').addEventListener('pointerdown',stopper);
   hudEls.posBig=hudEls.pos.querySelector('.big');
   hudEls.speedNum=hudEls.speed.querySelector('.num');
@@ -3070,14 +3146,16 @@ function frame(now){
     renderer.render(scene,camera);
     return;
   }
-  let dt=Math.min((now-lastT)/1000,0.05); lastT=now;
+  const gap=(now-lastT)/1000;
+  let dt=Math.min(gap,0.05); lastT=now;
   if(dt<=0) dt=0.0001;
   fps=lerp(fps,1/dt,0.04);
   // hit-stop: landed strikes freeze the world for a beat
   let simDt=dt;
-  if(hitStopT>0){ hitStopT-=dt; simDt=dt*0.08; }
+  // (not online: a shared clock waits for nobody)
+  if(hitStopT>0){ hitStopT-=dt; if(!NET) simDt=dt*0.08; }
   pollGamepad();
-  simFrame(simDt);
+  if(NET) NET.advance(gap,now); else simFrame(simDt);
   for(const r of riders) riderVisual(r,simDt);
   // which one is mine? the arrow says, then gets out of the way
   if(youArrow){
@@ -3090,6 +3168,7 @@ function frame(now){
     }
   }
   updateGhost();
+  if(NET) NET.drawTags();
   updateCamera(simDt);
   updateHud();
   drawFx();
@@ -3119,6 +3198,7 @@ function boot(){
   loadBestFor();
   refreshTitle();
   startDemoRace();
+  if(roomFromHash()) openMultiplayer(roomFromHash());   // arrived on an invite link
   requestAnimationFrame(frame);
   console.log('%cDOWNHILL MAYHEM','font:italic 900 22px Arial;color:#ffd23f;',
     '— fan-made tribute, all assets procedural.');
