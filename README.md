@@ -23,6 +23,8 @@ that charge a boost meter and fists (and boots) that settle position disputes.
 - **On itch.io:** [pranshuparmar.itch.io/downhill-mayhem](https://pranshuparmar.itch.io/downhill-mayhem)
 - **Locally:** just double-click `index.html`. Fully offline — nothing is fetched from
   anywhere, ever.
+- **With other people:** press `P` on the title screen of the hosted game — see
+  [Multiplayer](#multiplayer).
 
 📱 On phones and tablets, touch controls appear automatically: steer and brake with the
 left thumb; jump, tricks, punch/kick and boost with the right. Pedalling is automatic,
@@ -33,8 +35,10 @@ the game pauses; tap to drop back in. 🎮 Controllers work
 too — plug in a DualShock/Xbox pad and press ✕.
 
 The whole game is a single self-contained `index.html` — three.js included inside it —
-no build step, no npm, no server; the gameplay makes no network calls at all (the hosted
+no build step, no npm, no server; single-player makes no network calls at all (the hosted
 build counts anonymous, cookieless visits and milestones — see [Analytics](#analytics)).
+Racing other people is the one thing that needs a connection, and its code is only
+fetched when you open the multiplayer lobby.
 
 ## Controls
 
@@ -52,6 +56,7 @@ build counts anonymous, cookieless visits and milestones — see [Analytics](#an
 | `M` | Mute audio (music and all) |
 | `T` | Toggle the CRT scanline/vignette filter |
 | `G` | Toggle the ghost of your best run |
+| `P` | Open the multiplayer lobby (on the title screen) |
 | `H` | Show/hide the control-hint line (it auto-fades a few seconds into each race) |
 | `Esc` / `Backspace` | Back to the title screen — pick your mountain (`←`/`→`), difficulty (`↑`/`↓`) or today's **DAILY** (`D`) there (the results screen has a ⌂ button too). In fullscreen use `Backspace` or ⌂: browsers reserve `Esc` for exiting fullscreen |
 | `⛶` (top-right) | Fullscreen on/off — on desktop and mobile alike |
@@ -166,9 +171,44 @@ fill it. And any rival you deck drops the race plan and *hunts you* — smoulder
 faster than any racer has a right to be, waiting for you if they must — until they've
 knocked you down and honour is settled. Then they go back to racing.
 
+## Multiplayer
+
+Up to six riders on one mountain, live. Press `P` (or tap **MULTIPLAYER**) on the title
+screen, then either:
+
+- **RACE ANYONE** — joins an open room, or opens one for others to find if there are none.
+  You can also pick a room from the list. Nobody has to press start: an open room goes 20
+  seconds after a second rider arrives, and again 15 seconds after everybody is home.
+- **CREATE PRIVATE ROOM** — send the invite link; friends land straight in your lobby.
+  Private rooms are never listed. The host can switch **OPEN TO ANYONE** on or off at any
+  time, and remove a rider with ✕.
+
+The host picks the mountain (DAILY included), the difficulty, and whether **AI riders fill the
+empty spots** — on by default, so two friends still get a six-bike brawl. Everything
+carries over: slipstream, tricks, punches, and rivals who hunt whoever decked them.
+
+- The race never pauses. Switch tabs and you coast.
+- Leaving mid-race hands your bike to the AI (or removes it, if AI riders are off).
+- If the host leaves, somebody else becomes host and the race carries on.
+- Times count towards your personal bests; the ghost sits these races out.
+
+**There is no game server.** Browsers connect directly to each other over WebRTC, and
+[Trystero](https://github.com/dmotz/trystero) uses public Nostr relays only to introduce
+them. Open rooms are advertised on the same relays as short-lived public notices (room
+code, host's rider name, mountain, difficulty, rider count); browsing the list connects
+you to nobody. So there are no accounts and nothing to pay for, with two consequences: people in
+your room can technically see your IP address, as with any peer-to-peer connection, and
+roughly one connection in ten is refused by strict networks (offices, some mobile
+carriers). A TURN relay fixes most of those — add one to `TURN_SERVERS` in
+[`multiplayer.js`](multiplayer.js).
+
+Hosting your own copy? Put `multiplayer.js` and `trystero.min.js` next to `index.html`.
+Without them the game is the complete single-player version. How the netcode divides the
+work is described at the top of `multiplayer.js`.
+
 ## Tech notes
 
-- Everything lives in one HTML file — including its only dependency, three.js r128
+- The whole single-player game lives in one HTML file — including its only dependency, three.js r128
   (MIT, see [THREE.LICENSE](THREE.LICENSE)), inlined directly. The file works from
   `file://`, from any static host, and keeps working even if every CDN on Earth
   disappears.
@@ -183,8 +223,22 @@ knocked you down and honour is settled. Then they go back to racing.
   aggressive distance fog, instanced pine trees and boulders, blob shadows, and an
   optional CRT scanline overlay.
 - Zero accounts, zero ads, zero cookies, zero tracking of *you*. Your best times live in
-  `localStorage` on your own machine and nothing about your play ever leaves it. See
+  `localStorage` on your own machine and nothing about your play leaves it, except to the
+  people in your room when you race [online](#multiplayer). See
   [Analytics](#analytics) for the one request the published site makes.
+
+### Tests
+
+The game has no build step and no dependencies; only the tests do. They run on every pull
+request, and drive the real game in headless Chromium: offline single player, multiplayer
+between several browsers over a local relay, and the analytics against a local counter.
+
+```sh
+cd tests
+npm ci
+npx playwright install chromium
+npm test
+```
 
 ## Analytics
 
@@ -193,8 +247,11 @@ started (and on which mountain and difficulty, touch or desktop), how far down t
 course it got (a quarter, half, three quarters), a race finished (and on which
 difficulty, touch or desktop), a win, a personal best, a top grade, a photo
 finish, first boost, first trick, a three-trick combo, a rival decked, a payback
-taken, a crash, a challenge link arrived at, copied, beaten or missed, and a
-result card saved or shared — via [GoatCounter](https://www.goatcounter.com/):
+taken, a crash, a challenge link arrived at, copied, beaten or missed, a
+result card saved or shared, and the multiplayer lobby being opened, a room created,
+opened to anyone or joined, a search for an open room, an invite sent, a connection refused, and an online race started
+(and whether anyone else was in it) or finished
+(never the room code or anybody's name) — via [GoatCounter](https://www.goatcounter.com/):
 cookieless, no identifier stored in the browser, and nothing about you kept. It is
 a thin wrapper that silently no-ops when the counter is blocked or unavailable, so
 the game never depends on it, and each event counts at most once per page load —
@@ -202,7 +259,7 @@ the interesting figures are per-visit ratios (started vs finished vs won), not
 repeat presses.
 
 It is skipped entirely on `file://`, `localhost` and LAN addresses, so a local or
-offline copy makes no network request at all and local play stays out of the
+offline copy makes no analytics request at all and local play stays out of the
 numbers. It does count when the game is embedded in an iframe on another site, so
 the embedding page shows up as the referrer. Nothing about this appears in the
 game itself; the milestones a page load would count are listed in `window.TRACKED`

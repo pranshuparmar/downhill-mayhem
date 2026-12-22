@@ -1,0 +1,8 @@
+{
+  "name": "downhill-mayhem-tests",
+  "private": true,
+  "description": "Browser tests only. The game itself has no dependencies and no build step.",
+  "scripts": { "test": "node --test --test-concurrency=1" },
+  "engines": { "node": ">=22" },
+  "devDependencies": { "playwright": "1.63.0", "ws": "8.23.4" }
+}
