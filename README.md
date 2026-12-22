@@ -227,6 +227,19 @@ work is described at the top of `multiplayer.js`.
   people in your room when you race [online](#multiplayer). See
   [Analytics](#analytics) for the one request the published site makes.
 
+### Tests
+
+The game has no build step and no dependencies; only the tests do. They run on every pull
+request, and drive the real game in headless Chromium: offline single player, multiplayer
+between several browsers over a local relay, and the analytics against a local counter.
+
+```sh
+cd tests
+npm ci
+npx playwright install chromium
+npm test
+```
+
 ## Analytics
 
 The published site counts visits and a handful of anonymous milestones — a race
