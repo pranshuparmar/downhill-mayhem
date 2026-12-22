@@ -32,6 +32,11 @@ const PUBLIC_URL='https://pranshuparmar.github.io/downhill-mayhem/';
 // so use a free plan with no card attached. Example:
 //   { urls:['turn:relay.example.com:3478'], username:'…', credential:'…' }
 const TURN_SERVERS=[];
+// Public relays that introduce players. Everybody must share at least one, so
+// when replacing dead ones keep some of the old list for a release: people with
+// a cached copy still use it. (The library's own pick had 3 dead out of 5.)
+const RELAYS=['wss://relay.minibolt.info','wss://yabu.me','wss://relay.primal.net','wss://relay.snort.social',
+  'wss://bucket.coracle.social','wss://nostr.azzamo.net','wss://relay.ditto.pub'];
 const CFG=window.MP_CONFIG||{};            // test overrides (local signalling relay etc.)
 const MAX_RIDERS=6, CODE_LEN=6, CODE_CHARS='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const SEND_EVERY=0.05;                     // seconds between snapshots (20 Hz)
@@ -82,7 +87,7 @@ async function enterRoom(c,asHost){
   try{
     const r=Trystero.joinRoom({ appId:APP_ID, identity:'none',   // no persistent id is ever stored
       turnConfig:CFG.turn||TURN_SERVERS, rtcConfig:CFG.rtc,
-      relayConfig:Object.assign({warnOnRelayFailure:false},CFG.relays?{urls:CFG.relays}:{}) },c);
+      relayConfig:{warnOnRelayFailure:false,urls:CFG.relays||RELAYS} },c);
     room=r;
     say=r.makeAction('m'); sayState=r.makeAction('s');
     say.onMessage((d,x)=>{ if(g===gen) hear(d,x.peerId); });
@@ -294,7 +299,7 @@ function boardOn(){
     if(!b.upAt) b.upAt=now();
     if(iHost()) advertise(true); else notice({k:'who'},[c]);
   };
-  for(const url of Trystero.getRelays({appId:APP_ID,relayConfig:CFG.relays?{urls:CFG.relays}:{}},Trystero.defaultRelayUrls,5,true)){
+  for(const url of CFG.relays||RELAYS){
     const c=Trystero.makeSocket(url,raw=>{ if(board===b) hearNotice(raw,sub); },()=>{ if(board===b) hello(c); });
     b.clients.push(c); c.ready.then(()=>{ if(board===b) hello(c); }).catch(()=>{});
   }

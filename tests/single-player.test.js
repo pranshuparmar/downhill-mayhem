@@ -40,6 +40,33 @@ test('the downloaded file points to the hosted game for multiplayer', { timeout:
   assert.deepEqual(errors, []);
 });
 
+test('the title screen fits common window sizes, embeds and phones', { timeout: 60000 }, async t => {
+  for (const touch of [false, true]) {
+    const context = await browser.newContext(touch ? { hasTouch: true, isMobile: true } : {});
+    t.after(() => context.close());
+    const page = await context.newPage();
+    await page.goto(pathToFileURL(path.join(ROOT, 'index.html')).href);
+    const sizes = touch ? [[844, 390], [740, 360], [667, 375], [390, 844]]
+      : [[1920, 1080], [1366, 650], [1280, 600], [1100, 560], [960, 540], [800, 600], [800, 450], [390, 844]];
+    for (const [width, height] of sizes) {
+      await page.setViewportSize({ width, height });
+      await sleep(100);
+      const r = await page.evaluate(() => {
+        // a returning player who followed a challenge link has the tallest title
+        document.getElementById('bestLine').textContent = 'YOUR BEST 1:28.40';
+        document.getElementById('chalLine').textContent = 'CHALLENGE: BEAT 1:30.00';
+        const box = id => document.getElementById(id).getBoundingClientRect();
+        return { top: box('logo').top, cards: Math.max(box('selDaily').bottom, box('selMulti').bottom), link: box('ghLink').top,
+          left: Math.min(box('selDaily').left, box('selMulti').left), right: innerWidth - Math.max(box('selDaily').right, box('selMulti').right) };
+      });
+      const where = `${width}x${height}${touch ? ' touch' : ''} ${JSON.stringify(r)}`;
+      assert.ok(r.top >= -1, 'logo cut off: ' + where);
+      assert.ok(r.cards <= r.link + 1, 'cards cover the link: ' + where);
+      assert.ok(r.left >= 0 && r.right >= 0, 'cards run off the side: ' + where);
+    }
+  }
+});
+
 for (const [difficulty, mountain] of [['chill', 'classic'], ['mayhem', 'timber'], ['brutal', 'rock']])
   test(`six riders finish a race: ${mountain}, ${difficulty}`, { timeout: 90000 }, async t => {
     const { page, errors } = await downloaded(t);
