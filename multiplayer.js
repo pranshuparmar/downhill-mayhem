@@ -5,7 +5,8 @@
 
    No game server. Browsers talk to each other directly over WebRTC; Trystero
    (trystero.min.js) uses public Nostr relays purely to introduce them, and
-   those relays only ever see encrypted connection offers.
+   those relays only ever see encrypted connection offers — plus, for rooms the
+   host opens to anyone, a small public notice saying the room exists.
 
    Who decides what:
      · every machine simulates its OWN rider, so your controls never lag
@@ -36,6 +37,8 @@ const MAX_RIDERS=6, CODE_LEN=6, CODE_CHARS='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const SEND_EVERY=0.05;                     // seconds between snapshots (20 Hz)
 const START_DELAY=4200;                    // ms from START to GO: room for the course to build
 const SILENT=5000;                         // ms without a word before somebody is presumed gone
+const AUTO_FIRST=20000, AUTO_NEXT=15000, AUTO_SETTLE=8000;   // ms: open rooms start themselves
+const AFK_FINISH=60000;                    // ms after the first human is home that an open room stops waiting
 const MODES=['classic','timber','rock','daily'];
 const NAME_KEY='downhill-mayhem-name';
 const ALL=riders.slice();                  // the six rider models; `riders` shrinks to who is racing
@@ -64,6 +67,7 @@ let clockOff=0, clockRtt=1e9, clockAt=0;   // host clock minus ours, from the be
 const peers=new Map();            // id -> { id, name, heard, rtt, ch }
 const netNow=()=>now()+clockOff;
 const iHost=()=>!!host&&host===me;
+const banned=new Set();           // peers this host has removed from the room
 
 function post(msg,to){ if(!say) return;
   if(to===undefined&&!peers.size) return;
@@ -109,7 +113,8 @@ async function leaveRoom(){
   gen++;
   if(slowTick){ clearInterval(slowTick); slowTick=null; }
   if(ticker){ ticker.terminate(); ticker=null; }
-  const r=room; room=null; say=sayState=null; me=host=code=''; term=0; lob=null; peers.clear();
+  const r=room; room=null; say=sayState=null; me=host=code=''; term=0; lob=null; peers.clear(); banned.clear();
+  boardSoon();
   if(r){ TRACKED_JOIN=false;
     try{ history.replaceState(null,'',location.pathname+location.search); }catch(e){}
     try{ await r.leave(); }catch(e){} }
@@ -118,6 +123,7 @@ let TRACKED_JOIN=false;
 
 function trouble(e){
   if(e.code==='relay-failed'){ relayDown=true; paint(); }
+  else if(e.code==='peer-connect-failed'&&!iHost()&&!host&&quick){ quick.failed=true; TRACK('mp-connect-failed'); }
   else if(e.code==='peer-connect-failed'&&!iHost()&&!host){
     problem='FOUND THE ROOM, BUT ONE OF YOUR NETWORKS BLOCKS DIRECT CONNECTIONS. TRY ANOTHER WI-FI OR MOBILE DATA.';
     TRACK('mp-connect-failed'); paint(); }
@@ -153,6 +159,8 @@ function tick(){
   post({k:'ping',t});
   if(iHost()){
     if(NET) NET.dropSilent();
+    if(autoStart()) return;
+    advertise();
     post(lobbyMsg());                // cheap, and heals anything a client missed
   }
   else electIfNeeded();
@@ -173,28 +181,31 @@ function becomeHost(newTerm){
   seat(me,myName);
   seatWaiting();
   if(NET) NET.takeOver(old); else lob.racing=0;
+  if(lob.open) boardOn();             // the listing moves with the job
   pushLobby();
 }
 
 // ---- lobby state (written by the host, mirrored by everyone else) ----
 function freshLobby(){
-  const l={ mode:MODE, seed:CUR_SEED, diff:DIFF_ID, fill:true, racing:0, raceNo:0, players:[] };
+  const l={ mode:MODE, seed:CUR_SEED, diff:DIFF_ID, fill:true, open:false, auto:0, racing:0, raceNo:0, players:[] };
   l.players.push({id:me,name:myName,color:JERSEY_POOL[Math.floor(Math.random()*JERSEY_POOL.length)]});
   return l;
 }
 function seat(id,name){
+  if(banned.has(id)) return;
   const p=lob.players.find(q=>q.id===id);
   if(p){ p.name=name; return; }
+  settle();
   if(lob.players.length>=MAX_RIDERS) return;      // full: they can watch the lobby and wait
   const free=JERSEY_POOL.filter(c=>!lob.players.some(q=>q.color===c));
   lob.players.push({id,name,color:free[Math.floor(Math.random()*free.length)]});
 }
 function seatWaiting(){ for(const p of peers.values()) if(p.name) seat(p.id,p.name); }
 function lobbyMsg(){
-  return { k:'lob', term, mode:lob.mode, seed:lob.seed, diff:lob.diff, fill:lob.fill, racing:lob.racing,
+  return { k:'lob', term, mode:lob.mode, seed:lob.seed, diff:lob.diff, fill:lob.fill, open:lob.open, auto:lob.auto, racing:lob.racing,
     raceNo:lob.raceNo, players:lob.players, seats:NET&&lob.racing?NET.seats():null };
 }
-function pushLobby(){ post(lobbyMsg()); paint(); }
+function pushLobby(){ post(lobbyMsg()); advertise(); paint(); }
 function validCourse(d){
   if(!MODES.includes(d.mode)||!Object.prototype.hasOwnProperty.call(DIFFS,d.diff)) return false;
   return d.mode==='daily'?isInt(d.seed,20000101,29991231):d.seed===TERRAINS[d.mode].seed;
@@ -231,6 +242,7 @@ function hear(d,from){
       if(iHost()){ seat(from,p.name); pushLobby(); } break;
     case 'lob': hearLobby(d,from); break;
     case 'go': if(from===host&&validGo(d)) beginRace(d); break;
+    case 'kick': if(from===host){ quick=null; if(NET) NET.out(); leaveRoom(); problem='THE HOST REMOVED YOU FROM THE ROOM'; paint(); } break;
     case 'quit': if(iHost()&&NET&&d.r===NET.id){ NET.lost(from); pushLobby(); } break;
     case 'ev': if(NET) NET.hearEvent(d,from); break;
   }
@@ -243,10 +255,12 @@ function hearLobby(d,from){
     const wasMine=iHost();
     host=from; clockRtt=1e9; post({k:'ping',t:now()},from); post({k:'hi',n:myName},from);
     if(wasMine&&NET) NET.standDown();
+    boardSoon();
   }
   term=d.term; problem='';
+  if(quick&&players.some(p=>p.id===me)) { quick=null; boardSoon(); }      // found a race
   if(!TRACKED_JOIN){ TRACKED_JOIN=true; TRACK('mp-room-joined'); }
-  lob={ mode:d.mode, seed:d.seed, diff:d.diff, fill:!!d.fill, racing:isInt(d.racing,0,1e6)?d.racing:0,
+  lob={ mode:d.mode, seed:d.seed, diff:d.diff, fill:!!d.fill, open:!!d.open, auto:isNum(d.auto)?d.auto:0, racing:isInt(d.racing,0,1e6)?d.racing:0,
     raceNo:isInt(d.raceNo,0,1e6)?d.raceNo:0, players };
   if(NET) NET.reconcile(d);
   else applyCourse(lob);            // build the mountain now, so START is instant
@@ -260,10 +274,114 @@ function sendState(u8){
   }
 }
 
+// ------------------------------------------------------------ open rooms ---
+// Rooms opened to anyone are advertised as short-lived signed notices on the
+// same public relays that introduce players. Browsing only reads notices: no
+// connection to another person exists until you actually join their room.
+const BOARD=APP_ID+'/open-rooms', LIST_EVERY=15000, LIST_TTL=35000, LIST_MAX=60;
+let board=null, notices=new Map();         // notices: publisher key -> { c, n, p, m, s, d, r, at }
+let lastAd=-1e9, adKey='', adTimer=0;
+let quick=null, autoRoom=false;            // "race anyone": the search, and a room that came out of one
+
+const boardWanted=()=>!!quick||(MP&&MP.open&&!code)||(iHost()&&!!lob&&lob.open);
+function boardSoon(){ setTimeout(()=>{ if(boardWanted()) boardOn(); else boardOff(); },0); }
+function boardOn(){
+  if(board) return;
+  const b=board={ since:now(), upAt:0, signer:Trystero.createSigner(), seen:new Set(), clients:[] };
+  const sub='dm'+newCode();
+  const hello=c=>{
+    c.send(JSON.stringify(['REQ',sub,{kinds:[Trystero.topicToKind(BOARD)],since:Trystero.subscribeSince(),'#x':[BOARD]}]));
+    if(!b.upAt) b.upAt=now();
+    if(iHost()) advertise(true); else notice({k:'who'},[c]);
+  };
+  for(const url of Trystero.getRelays({appId:APP_ID,relayConfig:CFG.relays?{urls:CFG.relays}:{}},Trystero.defaultRelayUrls,5,true)){
+    const c=Trystero.makeSocket(url,raw=>{ if(board===b) hearNotice(raw,sub); },()=>{ if(board===b) hello(c); });
+    b.clients.push(c); c.ready.then(()=>{ if(board===b) hello(c); }).catch(()=>{});
+  }
+  b.timer=setInterval(boardTick,500);
+}
+function boardOff(){
+  if(!board) return;
+  clearInterval(board.timer); clearTimeout(adTimer); adTimer=0; for(const c of board.clients) try{ c.close(); }catch(e){}
+  board=null; notices.clear(); adKey='';
+}
+async function notice(o,to){
+  const b=board; if(!b) return;
+  try{ const e=await Trystero.createEvent(BOARD,JSON.stringify(o),b.signer);
+    for(const c of to||b.clients) c.send(e); }catch(e){}
+}
+function hearNotice(raw,sub){
+  if(typeof raw!=='string'||raw.length>2000) return;
+  let e,o; try{ const m=JSON.parse(raw); if(m[0]!=='EVENT'||m[1]!==sub) return; e=m[2]; o=JSON.parse(e.content); }catch(x){ return; }
+  if(!o||typeof o!=='object'||typeof e.pubkey!=='string'||typeof e.id!=='string'||board.seen.has(e.id)) return;
+  if(board.seen.size>3000) board.seen.clear();
+  board.seen.add(e.id);                    // every relay delivers its own copy
+  if(e.pubkey===board.signer.pubkey||Math.abs(Date.now()/1000-e.created_at)>120) return;
+  if(o.k==='who'){ if(iHost()) advertise(true); }
+  else if(o.k==='gone') notices.delete(e.pubkey);
+  else if(o.k==='room'&&typeof o.c==='string'&&o.c===cleanCode(o.c)&&o.c.length>=4&&isInt(o.p,1,MAX_RIDERS)
+      &&validCourse({mode:o.m,seed:o.s,diff:o.d})&&(notices.has(e.pubkey)||notices.size<LIST_MAX))
+    notices.set(e.pubkey,{c:o.c,n:cleanName(o.n)||'RIDER',p:o.p,m:o.m,s:o.s,d:o.d,r:!!o.r,at:now()});
+}
+// host: keep our own notice up to date — on change, when somebody asks, and
+// every 15 s; never more than one per 1.5 s
+function advertise(asked){
+  if(!board||!iHost()) return;
+  if(!lob.open){ if(adKey){ adKey=''; notice({k:'gone'}); } return; }
+  const o={k:'room',c:code,n:myName,p:Math.max(1,lob.players.length),m:lob.mode,s:lob.seed,d:lob.diff,r:lob.racing?1:0};
+  const key=JSON.stringify(o), t=now();
+  if(!asked&&key===adKey&&t-lastAd<LIST_EVERY) return;
+  if(t-lastAd<1500){ if(!adTimer) adTimer=setTimeout(()=>{ adTimer=0; advertise(true); },1500-(t-lastAd)); return; }
+  lastAd=t; adKey=key; notice(o);
+}
+// joinable rooms, best first: about to start before mid-race, then fullest
+function openRooms(){
+  const t=now(), by=new Map();
+  for(const [k,r] of notices){ if(t-r.at>LIST_TTL){ notices.delete(k); continue; }
+    if(r.p<MAX_RIDERS&&r.c!==code&&(!by.has(r.c)||by.get(r.c).at<r.at)) by.set(r.c,r); }
+  return [...by.values()].sort((a,b)=>a.r-b.r||b.p-a.p||(a.c<b.c?-1:1));
+}
+function raceAnyone(){ takeName(); problem=''; TRACK('mp-race-anyone');
+  quick={tried:new Set(),from:now(),joining:0}; boardOn(); notice({k:'who'}); paint(); }
+function boardTick(){
+  const t=now();
+  if(quick&&quick.joining){                // trying a room: 12 s to get a seat, then the next one
+    const cut=peers.size===0&&quick.failed;
+    if(cut||t-quick.joining>12000){ quick.tried.add(code); quick.joining=0; quick.failed=false; quick.from=t-2000; leaveRoom(); }
+  } else if(quick){
+    const pick=openRooms().find(r=>!quick.tried.has(r.c)), up=board.upAt, waited=t-Math.max(up||t,quick.from);
+    if(pick&&waited>900){ quick.joining=t; enterRoom(pick.c,false); }
+    else if(up&&waited>3500){ quick=null; openOwn(); }
+    else if(!up&&t-quick.from>12000){ quick=null; problem='CAN’T REACH THE MATCHMAKING RELAYS. CHECK YOUR CONNECTION, OR AN AD BLOCKER MAY BE IN THE WAY.'; }
+  } else if(autoRoom&&iHost()&&!lob.racing&&lob.players.length===1){
+    // two people who searched at the same moment each opened a room: one moves over
+    const r=openRooms().find(q=>q.p>1||q.c<code);
+    if(r){ autoRoom=false; quick={tried:new Set(),from:t,joining:t}; notice({k:'gone'}); enterRoom(r.c,false); }
+  }
+  paint();
+}
+async function openOwn(){ await enterRoom(newCode(),true); if(!iHost()) return;
+  autoRoom=true; lob.open=true; boardOn(); pushLobby(); }
+// Strangers can't nudge a host who wandered off, so an open room runs itself:
+// 20 s after a second rider shows up, and 15 s after everybody is home.
+function autoStart(){
+  if(!lob.open||lob.players.length<2){ lob.auto=0; return false; }
+  const t=netNow();
+  if(NET||!lob.racing){
+    const due=NET?NET.restedAt():t;
+    if(due==null){ lob.auto=0; return false; }
+    if(!lob.auto) lob.auto=(NET?Math.max(due,t-5000)+AUTO_NEXT:t+AUTO_FIRST);
+    if(t>=lob.auto){ startRace(); return true; }
+  }
+  return false;
+}
+function settle(){ if(lob.auto) lob.auto=Math.max(lob.auto,netNow()+AUTO_SETTLE); }   // time to load, or to read a rule change
+const autoLeft=()=>lob&&lob.auto?Math.max(0,Math.ceil((lob.auto-netNow())/1000)):null;
+
 // ------------------------------------------------------------ race ---------
 function startRace(){
   if(!iHost()) return;
-  const n=++lob.raceNo; lob.racing=n;
+  const n=++lob.raceNo; lob.racing=n; lob.auto=0; autoRoom=false;
   const slots=lob.players.map(p=>({h:p.id,n:p.name,c:p.color,d:0}));
   if(lob.fill){
     const names=shuffle(RIVAL_NAMES.filter(x=>!slots.some(s=>s.n===x)));
@@ -355,6 +473,7 @@ function makeRace(go){
   const clock=()=>(lastClock=Math.max(lastClock,(frameAt+clockOff-go.at)/1000,0));
   const mine=r=>!r.remote;
   const stillRiding=()=>riders.filter(r=>r.human&&!r.finished);
+  let homeAt=null, firstHome=null;                  // when everybody / the first human was down (host clock)
 
   // ---- events: must arrive, in any order, exactly once ----
   function emit(e){ const d={k:'ev',r:id,i:me+':'+(++evNo),e}; seen.add(d.i); post(d); }
@@ -500,13 +619,20 @@ function makeRace(go){
     seats:()=>bySlot.map(r=>({o:r.owner,f:r.finished?r.finishTime:null,in:riders.includes(r)})),
     // rAF hands over real elapsed time; a hitch is caught up in small steps so
     // it costs a stutter, not track position
+    // since when an open room could reasonably start the next race; null = still racing
+    restedAt(){
+      const t=netNow(), left=stillRiding().length, any=riders.some(r=>r.human&&r.finished);
+      if(any&&firstHome==null) firstHome=t;
+      if(!left&&homeAt==null) homeAt=t;
+      return !left?homeAt:firstHome!=null&&t-firstHome>AFK_FINISH?firstHome+AFK_FINISH:null;
+    },
     advance(gap,at){
       frameAt=at;
       for(let left=clamp(gap,0,2);left>1e-4&&NET===this;left-=0.05) simFrame(Math.min(left,0.05));
       if(NET!==this) return;
       sent+=gap; if(sent>=SEND_EVERY){ sent=Math.min(sent-SEND_EVERY,SEND_EVERY); flush(); }
     },
-    moveRemotes, hearState, hearEvent, dismantle,
+    moveRemotes, hearState, hearEvent, dismantle, out:toLobby,
     // pair every AI rider with one human, spread evenly, so everybody has
     // company on the hill; a grudge overrides it
     rivalOf(r){
@@ -567,11 +693,12 @@ function makeRace(go){
     },
     paintResults(){
       const n=stillRiding().length, el=$('resAgain'), key=IS_TOUCH?'TAP':'R', hot=now()-armedAt<2500;
+      const auto=autoLeft(), soon=auto!=null?'NEXT RACE IN '+auto:'';
       const left=n+(n===1?' RIDER':' RIDERS')+' STILL ON THE HILL';
       const txt=iHost()?(hot&&armed==='quit'?left+' — ⌂ AGAIN TO END IT FOR EVERYONE'
           :hot&&armed==='again'?left+' — '+key+' AGAIN TO RESTART ANYWAY'
-          :n?left+'…':key+' — RACE AGAIN')
-        :over?'BACK TO THE LOBBY WITH ⌂':n?left+'…':'WAITING FOR THE HOST TO START THE NEXT ONE';
+          :n&&!soon?left+'…':(soon?soon+' · ':'')+key+' — RACE '+(soon?'NOW':'AGAIN'))
+        :soon?soon:over?'BACK TO THE LOBBY WITH ⌂':n?left+'…':'WAITING FOR THE HOST TO START THE NEXT ONE';
       if(el.textContent!==txt) el.textContent=txt;
       if($('homeBtn').textContent!=='⌂ LOBBY') $('homeBtn').textContent='⌂ LOBBY';
     },
@@ -630,25 +757,33 @@ css.textContent=`
   #mp .opt { display:flex; align-items:center; justify-content:space-between; gap:8px; width:100%; margin-bottom:9px; text-align:left; }
   #mp .opt b { color:#ffd23f; }
   #mp .foot { display:flex; gap:12px; margin-top:16px; }  #mp .foot .go { flex:1; font-size:19px; }
+  #mp .top { display:flex; align-items:flex-end; justify-content:space-between; gap:22px; margin-bottom:16px; }  #mp .top h2 { margin:0; }
+  #mp .top .nm { width:calc(50% - 11px); }
+  #mp .open { display:flex; align-items:center; gap:8px; width:100%; margin-bottom:7px; padding:8px 11px; font-size:13px; text-align:left; white-space:nowrap; }
+  #mp .open span { flex:1; overflow:hidden; text-overflow:ellipsis; }  #mp .open b { color:#ffd23f; }  #mp .open small { color:#cfe3ff; }
+  #mp .none { font-size:13px; line-height:1.4; color:#9fb4c8; }
+  #mp .fine { flex:1; align-self:center; font-size:11px; line-height:1.35; color:#9fb4c8; font-style:normal; }
+  #mp .seat button { padding:1px 7px; font-size:12px; border-width:1px; box-shadow:none; background:rgba(200,60,50,.35); }
   #mp .msg { min-height:18px; margin-top:12px; font-size:13px; line-height:1.4; color:#cfe3ff; }  #mp .msg.bad { color:#ff9a8f; }
   @media (max-width:560px){ #mp .cols { grid-template-columns:1fr; gap:16px; } #mp .box { padding:16px; } }
   @media (max-height:460px){ #mp { padding:6px; } #mp .box { padding:10px 16px; } #mp h2 { font-size:22px; margin-bottom:6px; }
     #mp .code { font-size:28px; } #mp .seat { height:25px; font-size:14px; } #mp button { padding:7px 12px; font-size:13px; }
-    #mp input { padding:6px 10px; font-size:16px; } #mp .opt { margin-bottom:6px; } #mp .foot { margin-top:8px; } #mp .msg { margin-top:6px; font-size:12px; } }
+    #mp input { padding:6px 10px; font-size:16px; } #mp .opt { margin-bottom:5px; } #mp .top { margin-bottom:8px; } #mp .open { padding:5px 10px; margin-bottom:5px; } #mp .foot { margin-top:8px; } #mp .msg { margin-top:6px; font-size:12px; } }
 `;
 document.head.appendChild(css);
 const el=document.createElement('div'); el.id='mp'; el.className='hidden';
 el.innerHTML=`
   <div class="box" id="mpDoor">
-    <h2>MULTIPLAYER</h2>
-    <label for="mpName">YOUR NAME</label><input id="mpName" maxlength="10" autocomplete="off" spellcheck="false">
-    <div class="cols" style="margin-top:18px">
-      <div><div class="lab">START A ROOM, SEND THE LINK</div><button class="go wide" id="mpNew">CREATE ROOM</button></div>
-      <div><label for="mpCode">GOT A CODE?</label>
+    <div class="top"><h2>MULTIPLAYER</h2><div class="nm"><label for="mpName">YOUR NAME</label><input id="mpName" maxlength="10" autocomplete="off" spellcheck="false"></div></div>
+    <div class="cols">
+      <div><div class="lab">WITH WHOEVER IS AROUND</div><button class="go wide" id="mpAny">RACE ANYONE</button>
+        <div class="lab" style="margin-top:14px">OPEN ROOMS</div><div id="mpOpen"></div></div>
+      <div><div class="lab">WITH FRIENDS</div><button class="wide" id="mpNew">CREATE PRIVATE ROOM</button>
+        <label for="mpCode" style="margin-top:14px">GOT A CODE?</label>
         <div style="display:flex;gap:8px"><input id="mpCode" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false"><button id="mpJoin">JOIN</button></div></div>
     </div>
-    <div class="msg" id="mpDoorMsg"></div>
-    <div class="foot"><button id="mpBack">◀ BACK</button></div>
+    <div class="msg" id="mpDoorMsg" role="status"></div>
+    <div class="foot"><button id="mpBack">◀ BACK</button><div class="fine">Riders connect directly to each other, so people in your room could see your IP address.</div></div>
   </div>
   <div class="box" id="mpRoom">
     <div class="cols">
@@ -658,7 +793,7 @@ el.innerHTML=`
     <div class="cols" style="margin-top:14px">
       <div><div class="lab">ON THE GRID</div><div id="mpSeats"></div></div>
       <div><div class="lab" id="mpRules"></div>
-        <button class="opt" id="mpMode"></button><button class="opt" id="mpDiff"></button><button class="opt" id="mpFill"></button></div>
+        <button class="opt" id="mpMode"></button><button class="opt" id="mpDiff"></button><button class="opt" id="mpFill"></button><button class="opt" id="mpPub"></button></div>
     </div>
     <div class="msg" id="mpMsg" role="status"></div>
     <div class="foot"><button id="mpLeave">◀ LEAVE</button><button class="go" id="mpGo"></button></div>
@@ -674,12 +809,16 @@ function paint(){
   if(!MP||!MP.open) return;
   const inRoom=!!code;
   $('mpDoor').classList.toggle('hidden',inRoom); $('mpRoom').classList.toggle('hidden',!inRoom);
-  if(!inRoom){ setText('mpDoorMsg',problem); $('mpDoorMsg').className='msg bad'; return; }
+  if(!inRoom){
+    setText('mpDoorMsg',problem); $('mpDoorMsg').className='msg bad';
+    setText('mpAny',quick?'LOOKING FOR RIDERS…':'RACE ANYONE'); $('mpAny').disabled=!!quick;
+    paintOpen(); return;
+  }
   setText('mpShow',code);
   if(!$('mpInvite').dataset.busy) setText('mpInvite',canShare()?'📨 SEND INVITE LINK':'📋 COPY INVITE LINK');
   const L=lob, hosting=iHost();
   // ---- seats
-  const box=$('mpSeats'), key=JSON.stringify([L&&L.players,L&&L.fill,host,[...peers.values()].map(p=>p.rtt&&Math.round(p.rtt/10))]);
+  const box=$('mpSeats'), key=JSON.stringify([L&&L.players,L&&L.fill,host,hosting,[...peers.values()].map(p=>p.rtt&&Math.round(p.rtt/10))]);
   if(box.dataset.k!==key){ box.dataset.k=key; box.textContent='';
     for(let i=0;i<MAX_RIDERS;i++){
       const p=L&&L.players[i], d=document.createElement('div'), chip=document.createElement('i'), n=document.createElement('span'), s=document.createElement('small');
@@ -688,7 +827,10 @@ function paint(){
       n.textContent=p?p.name:L?(L.fill?'AI RIDER':'EMPTY'):'';
       const q=p&&peers.get(p.id);
       s.textContent=!p?'':[p.id===me?'YOU':'',p.id===host?'HOST':'',q&&q.rtt!=null?Math.round(q.rtt)+' ms':''].filter(Boolean).join(' · ');
-      d.append(chip,n,s); box.append(d);
+      d.append(chip,n,s);
+      if(hosting&&p&&p.id!==me){ const x=document.createElement('button'); x.textContent='✕'; x.title='Remove '+p.name;
+        x.setAttribute('aria-label','Remove '+p.name); x.onclick=()=>kick(p.id); d.append(x); }
+      box.append(d);
     } }
   // ---- rules
   const c=L||{mode:MODE,seed:CUR_SEED,diff:DIFF_ID,fill:true};
@@ -696,14 +838,19 @@ function paint(){
   opt('mpMode','⛰ MOUNTAIN',terrLabel(c.mode)+(c.mode==='daily'?' '+seedLabel(c.seed):''),hosting&&!L.racing);
   opt('mpDiff','🔥 DIFFICULTY',DIFFS[c.diff].label,hosting&&!L.racing);
   opt('mpFill','🤖 AI FILLS EMPTY SPOTS',c.fill?'ON':'OFF',hosting&&!L.racing);
+  opt('mpPub','🌍 OPEN TO ANYONE',c.open?'ON':'OFF',hosting);
   // ---- status + the big button
   const go=$('mpGo'), wait=now()-joinedAt; let msg=problem, bad=!!problem, label='WAITING FOR THE HOST', can=false;
   const seated=L&&L.players.some(p=>p.id===me);
   if(hosting){
     label=L.racing?'RACE IN PROGRESS':'START RACE'; can=!L.racing&&(L.fill||L.players.length>1);
-    if(!msg) msg=L.players.length>1?'':'Send the link to your friends. They appear here as they arrive — up to '+MAX_RIDERS+' riders.';
+    const left=autoLeft(); if(left!=null&&!L.racing) label='START NOW · '+left;
+    if(!msg) msg=L.players.length>1?(L.open?'Open rooms start by themselves. More riders can still join.':'')
+      :L.open?'You’re first here, and others can find this room now. Start with the AI any time: newcomers join the next race.'
+      :'Send the link to your friends. They appear here as they arrive — up to '+MAX_RIDERS+' riders.';
     if(!msg&&relayDown) msg='';
     if(relayDown&&L.players.length<2){ msg='CAN’T REACH THE MATCHMAKING RELAYS. CHECK YOUR CONNECTION, OR AN AD BLOCKER MAY BE IN THE WAY.'; bad=true; }
+  } else if(!host&&quick){ label='JOINING…'; msg='Found an open room. Connecting…';
   } else if(!host){
     label='LOOKING FOR THE ROOM…';
     if(relayDown){ msg='CAN’T REACH THE MATCHMAKING RELAYS. CHECK YOUR CONNECTION, OR AN AD BLOCKER MAY BE IN THE WAY.'; bad=true; }
@@ -712,9 +859,23 @@ function paint(){
     else if(!msg) msg='Connecting — this can take a few seconds.';
   } else if(!seated){ label='ROOM IS FULL'; if(!msg) msg='Six riders already. You’ll get a spot when somebody leaves.'; }
   else if(L.racing){ label='RACE IN PROGRESS'; if(!msg) msg='You’re in the next one.'; }
-  else if(!msg) msg='You’re in. The race starts for everyone at once.';
+  else { const left=autoLeft(); if(left!=null) label='STARTING IN '+left; if(!msg) msg='You’re in. The race starts for everyone at once.'; }
   setText('mpGo',label); go.disabled=!can;
   setText('mpMsg',msg); $('mpMsg').className='msg'+(bad?' bad':'');
+}
+function paintOpen(){
+  const box=$('mpOpen'), list=openRooms().slice(0,3), looking=!board||!board.upAt||now()-board.upAt<2500,
+    lost=!!board&&!board.upAt&&now()-board.since>12000;
+  const key=JSON.stringify([list.map(r=>[r.c,r.n,r.p,r.m,r.d,r.r]),looking,lost]);
+  if(box.dataset.k===key) return;
+  box.dataset.k=key; box.textContent='';
+  if(!list.length){ const d=document.createElement('div'); d.className='none';
+    d.textContent=lost?'Can’t reach the matchmaking relays right now.':looking?'Looking…':'Nobody has a room open right now. RACE ANYONE opens one for others to find.'; box.append(d); }
+  for(const r of list){
+    const b=document.createElement('button'), n=document.createElement('span'), s=document.createElement('small'), c=document.createElement('b');
+    b.className='open'; n.textContent=r.n; s.textContent=(r.r?'RACING · ':'')+terrLabel(r.m)+' · '+DIFFS[r.d].label; c.textContent=r.p+'/'+MAX_RIDERS;
+    b.append(n,s,c); b.onclick=()=>{ quick=null; join(r.c); }; box.append(b);
+  }
 }
 function canShare(){ return IS_TOUCH&&!!navigator.share; }
 function inviteLink(){
@@ -724,18 +885,25 @@ function inviteLink(){
   return base+'#room='+code;
 }
 function showPanel(){ MP.open=true; for(const k in keys) keys[k]=false; pressQueue.enter=false; clearTouchBoost();
-  document.body.classList.add('mp-open'); el.classList.remove('hidden'); paint(); }
-function hidePanel(){ MP.open=false; document.body.classList.remove('mp-open'); el.classList.add('hidden');
+  document.body.classList.add('mp-open'); el.classList.remove('hidden'); boardSoon(); paint(); }
+function hidePanel(){ MP.open=false; boardSoon(); document.body.classList.remove('mp-open'); el.classList.add('hidden');
   if(document.activeElement&&el.contains(document.activeElement)) document.activeElement.blur(); }
 function takeName(){ const n=cleanName($('mpName').value)||myName; myName=n; $('mpName').value=n;
   try{ localStorage.setItem(NAME_KEY,n); }catch(e){} }
-function create(){ takeName(); TRACK('mp-room-created'); enterRoom(newCode(),true); }
+function create(){ quick=null; autoRoom=false; takeName(); TRACK('mp-room-created'); enterRoom(newCode(),true); }
 function join(c){ c=cleanCode(c); if(c.length<4){ problem='THAT CODE LOOKS TOO SHORT'; paint(); return; } takeName(); enterRoom(c,false); }
-async function backOut(){ if(code){ const p=leaveRoom(); problem=''; paint(); await p; } else { problem=''; hidePanel(); refreshTitle(); } }
-function change(fn){ if(!iHost()||lob.racing) return; AudioSys.uiTick(true); fn(); applyCourse(lob); pushLobby(); }
+function kick(id){ if(!iHost()) return; banned.add(id); post({k:'kick'},id);
+  lob.players=lob.players.filter(p=>p.id!==id); seatWaiting(); pushLobby(); }
+async function backOut(){
+  if(quick&&!code){ quick=null; paint(); return; }     // first BACK just calls off the search
+  quick=null; autoRoom=false; if(iHost()&&lob.open) notice({k:'gone'}); if(code){ const p=leaveRoom(); problem=''; paint(); await p; } else { problem=''; hidePanel(); refreshTitle(); } }
+function change(fn){ if(!iHost()||lob.racing) return; AudioSys.uiTick(true); autoRoom=false; fn(); settle(); applyCourse(lob); pushLobby(); }
 
 $('mpName').value=myName;
 $('mpNew').onclick=create;
+$('mpAny').onclick=raceAnyone;
+$('mpPub').onclick=()=>{ if(!iHost()) return; AudioSys.uiTick(true); lob.open=!lob.open; lob.auto=0; autoRoom=false;
+  if(lob.open){ TRACK('mp-room-opened'); boardOn(); pushLobby(); } else { pushLobby(); setTimeout(boardSoon,400); } };
 $('mpJoin').onclick=()=>join($('mpCode').value);
 $('mpBack').onclick=$('mpLeave').onclick=backOut;
 $('mpMode').onclick=()=>change(()=>{ lob.mode=MODES[(MODES.indexOf(lob.mode)+1)%MODES.length];
@@ -766,6 +934,7 @@ MP={
     else if(e.code==='Enter'&&e.target.tagName==='INPUT'){ e.preventDefault(); if(e.target.id==='mpCode') join(e.target.value); else takeName(); }
   },
   // read-only view for tests and the curious
+  get rooms(){ return openRooms(); },
   get info(){ return { code, me, host, term, lob, problem, clockOff, peers:[...peers.values()].map(p=>({id:p.id,name:p.name,rtt:p.rtt,fast:!!p.ch&&p.ch.readyState==='open'})) }; },
 };
 })();

@@ -23,7 +23,7 @@ that charge a boost meter and fists (and boots) that settle position disputes.
 - **On itch.io:** [pranshuparmar.itch.io/downhill-mayhem](https://pranshuparmar.itch.io/downhill-mayhem)
 - **Locally:** just double-click `index.html`. Fully offline — nothing is fetched from
   anywhere, ever.
-- **With friends:** press `P` on the title screen of the hosted game — see
+- **With other people:** press `P` on the title screen of the hosted game — see
   [Multiplayer](#multiplayer).
 
 📱 On phones and tablets, touch controls appear automatically: steer and brake with the
@@ -174,8 +174,16 @@ knocked you down and honour is settled. Then they go back to racing.
 ## Multiplayer
 
 Up to six riders on one mountain, live. Press `P` (or tap **MULTIPLAYER**) on the title
-screen, create a room and send the invite link; friends land straight in your lobby. The
-host picks the mountain (DAILY included), the difficulty, and whether **AI riders fill the
+screen, then either:
+
+- **RACE ANYONE** — joins an open room, or opens one for others to find if there are none.
+  You can also pick a room from the list. Nobody has to press start: an open room goes 20
+  seconds after a second rider arrives, and again 15 seconds after everybody is home.
+- **CREATE PRIVATE ROOM** — send the invite link; friends land straight in your lobby.
+  Private rooms are never listed. The host can switch **OPEN TO ANYONE** on or off at any
+  time, and remove a rider with ✕.
+
+The host picks the mountain (DAILY included), the difficulty, and whether **AI riders fill the
 empty spots** — on by default, so two friends still get a six-bike brawl. Everything
 carries over: slipstream, tricks, punches, and rivals who hunt whoever decked them.
 
@@ -186,7 +194,9 @@ carries over: slipstream, tricks, punches, and rivals who hunt whoever decked th
 
 **There is no game server.** Browsers connect directly to each other over WebRTC, and
 [Trystero](https://github.com/dmotz/trystero) uses public Nostr relays only to introduce
-them. So there are no accounts and nothing to pay for, with two consequences: people in
+them. Open rooms are advertised on the same relays as short-lived public notices (room
+code, host's rider name, mountain, difficulty, rider count); browsing the list connects
+you to nobody. So there are no accounts and nothing to pay for, with two consequences: people in
 your room can technically see your IP address, as with any peer-to-peer connection, and
 roughly one connection in ten is refused by strict networks (offices, some mobile
 carriers). A TURN relay fixes most of those — add one to `TURN_SERVERS` in
@@ -225,8 +235,8 @@ course it got (a quarter, half, three quarters), a race finished (and on which
 difficulty, touch or desktop), a win, a personal best, a top grade, a photo
 finish, first boost, first trick, a three-trick combo, a rival decked, a payback
 taken, a crash, a challenge link arrived at, copied, beaten or missed, a
-result card saved or shared, and the multiplayer lobby being opened, a room created or
-joined, an invite sent, a connection refused, and an online race started or finished
+result card saved or shared, and the multiplayer lobby being opened, a room created,
+opened to anyone or joined, a search for an open room, an invite sent, a connection refused, and an online race started or finished
 (never the room code or anybody's name) — via [GoatCounter](https://www.goatcounter.com/):
 cookieless, no identifier stored in the browser, and nothing about you kept. It is
 a thin wrapper that silently no-ops when the counter is blocked or unavailable, so

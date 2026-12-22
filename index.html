@@ -2322,7 +2322,7 @@ function goTitle(){
 }
 function refreshTitle(){
   document.getElementById('selMulti').innerHTML=mpLoading?'👥 <b>MULTIPLAYER</b> · loading…'
-    :'👥 <b>MULTIPLAYER</b> · race your friends live'+(IS_TOUCH?' <span class="k">TAP</span>':' <span class="k">PRESS P</span>');
+    :'👥 <b>MULTIPLAYER</b> · race friends or strangers, live'+(IS_TOUCH?' <span class="k">TAP</span>':' <span class="k">PRESS P</span>');
   const be=document.getElementById('bestLine');
   be.textContent=BEST.time?('YOUR BEST · '+fmtTime(BEST.time)):(MODE==='daily'?'NO TIME SET TODAY — BE FIRST':'');
   const cl=document.getElementById('chalLine');
