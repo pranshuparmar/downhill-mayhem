@@ -2325,6 +2325,19 @@ try{
 // challenge waiting (indicated, never blocked)
 function challengeActive(){ return !NET&&CHAL&&CHAL.seed===CUR_SEED&&CHAL.diff===DIFF_ID; }
 function chalCode(t){ return 'x-'+CUR_SEED+'-'+t.toFixed(2)+'-'+DIFF_ID; }
+// Game portals run us in a frame that may use neither the clipboard API nor
+// prompt(); the old copy command still works there, right after a click.
+function copyText(text,label,done){
+  const old=()=>{
+    const back=document.activeElement, box=document.createElement('textarea');
+    box.value=text; box.readOnly=true; box.style.cssText='position:fixed;top:0;left:0;opacity:0;user-select:text;-webkit-user-select:text';
+    document.body.appendChild(box); box.select();
+    let ok=false; try{ ok=document.execCommand('copy'); }catch(e){}
+    box.remove(); if(back&&back.focus) back.focus();
+    if(ok) done(); else prompt(label,text);
+  };
+  try{ navigator.clipboard.writeText(text).then(done,old); }catch(e){ old(); }
+}
 function challengeLink(t){
   const base=location.href.split('?')[0].split('#')[0];
   return base+'?c='+chalCode(t);
@@ -2831,8 +2844,7 @@ function initHud(){
     lastChallengeLink=challengeLink(player.finishTime);
     TRACK('challenge-copied');   // does the friend-to-friend loop actually happen
     const done=()=>{ btn.textContent='COPIED! PASTE IT ANYWHERE'; setTimeout(()=>btn.textContent='📋 CHALLENGE A FRIEND — SEND THIS RUN',2200); };
-    try{ navigator.clipboard.writeText(lastChallengeLink).then(done).catch(()=>{ prompt('Copy your challenge link:',lastChallengeLink); }); }
-    catch(_){ prompt('Copy your challenge link:',lastChallengeLink); }
+    copyText(lastChallengeLink,'Copy your challenge link:',done);
   });
   // selector rows: tap cycles forward; swapping never auto-starts a race
   const sm=document.getElementById('selMountain');

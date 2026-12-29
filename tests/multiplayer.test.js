@@ -76,6 +76,26 @@ test('friends join by link, AI fills up to six, and everybody sees the same resu
   assert.ok((await tracked(pages[1])).includes('mp-room-joined'));
 });
 
+test('inside a game portal’s frame the invite link still copies', LONG, async t => {
+  const w = await start(t);
+  const portal = await w.player('ASHA');
+  // another origin, and no clipboard permission for the frame
+  await portal.route('http://localhost/portal', r => r.fulfill({ contentType: 'text/html',
+    body: `<textarea id="paste"></textarea><iframe src="${w.address}" allow="fullscreen; autoplay; gamepad" style="width:1100px;height:500px"></iframe>` }));
+  await portal.setViewportSize({ width: 1200, height: 650 });
+  await portal.goto('http://localhost/portal');
+  const game = portal.frames().find(f => f.url().startsWith(w.address));
+  await game.waitForFunction(() => typeof player !== 'undefined' && player);
+  await game.click('#selMulti');                 // a real click: nothing may cover the button
+  await game.click('#mpNew');
+  await until(game, () => MP.info.host);
+  await game.click('#mpInvite');
+  await until(game, () => /COPIED/.test(document.getElementById('mpInvite').textContent), null, 5000);
+  await portal.click('#paste');
+  await portal.keyboard.press('ControlOrMeta+V');
+  assert.equal(await portal.inputValue('#paste'), 'https://pranshuparmar.github.io/downhill-mayhem/#room=' + (await info(game)).code);
+});
+
 test('RACE ANYONE opens a room, a stranger finds it, and it starts by itself', LONG, async t => {
   const w = await start(t);
   const a = await w.player('ASHA'), b = await w.player('BEN');

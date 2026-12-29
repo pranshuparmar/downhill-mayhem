@@ -925,8 +925,7 @@ $('mpInvite').onclick=()=>{
   TRACK('mp-invite-sent');
   if(canShare()){ navigator.share({title:'DOWNHILL MAYHEM',text:'Race me down the mountain:',url:link}).catch(()=>{}); return; }
   const done=()=>{ b.dataset.busy='1'; b.textContent='COPIED! PASTE IT ANYWHERE'; setTimeout(()=>{ delete b.dataset.busy; paint(); },2000); };
-  try{ navigator.clipboard.writeText(link).then(done).catch(()=>prompt('Copy your invite link:',link)); }
-  catch(e){ prompt('Copy your invite link:',link); }
+  copyText(link,'Copy your invite link:',done);
 };
 window.addEventListener('pagehide',()=>{ if(room) try{ room.leave(); }catch(e){} });
 
