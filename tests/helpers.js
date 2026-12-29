@@ -66,6 +66,7 @@ async function world(browser) {
   const errors = [], contexts = [];
   return {
     errors,
+    address: 'http://127.0.0.1:' + web.port + '/',
     async player(name, hash = '') {
       const context = await browser.newContext({ viewport: { width: 320, height: 180 } });
       contexts.push(context);

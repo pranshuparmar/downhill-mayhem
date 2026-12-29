@@ -126,6 +126,7 @@
     box-shadow:0 0 15px rgba(255,210,63,.5), 3px 3px 0 rgba(0,0,0,.55); }
   .dailyRow .k { font-size:11px; color:#9fb4c8; }
   .dailyRow.active .k { color:#ffd23f; }
+  #selCards { display:flex; flex-direction:column; align-items:center; }
   .dailyRow.multi { margin-top:8px; border-color:rgba(89,255,122,.5); background:rgba(24,92,48,.30); }
   .dailyRow.multi a { color:#ffd23f; }
   #ghLink { color:#ffd23f; text-decoration:none; pointer-events:auto; }
@@ -289,6 +290,22 @@
     .selRow { margin-top:5px; }
     .dailyRow { margin-top:7px; padding:5px 14px; font-size:13px; }
   }
+  /* small windows and portal embeds (960x540 and the like): smaller logo, and
+     the two cards share a row where there is width for both */
+  @media (max-height:640px){
+    #title { padding-bottom:44px; }
+    #logo .l1 { font-size:min(8vw,44px); } #logo .l2 { font-size:min(10vw,58px); }
+    #controls { margin-top:8px; padding:7px 18px; gap:1px 18px; font-size:12px; }
+    #pressEnter { margin-top:8px; font-size:20px; }
+  }
+  @media (max-height:640px) and (min-width:900px){
+    #selCards { flex-direction:row; gap:12px; }
+    .dailyRow, .dailyRow.multi { margin-top:7px; padding:5px 12px; font-size:12px; letter-spacing:.3px; white-space:nowrap; }
+  }
+  /* narrow desktop windows: the key table wraps, so give it less to wrap */
+  @media (max-width:560px){ #controls { font-size:11px; gap:0 10px; padding:6px 12px; margin-top:8px; } }
+  /* too short for the key table; the hint line in the race still lists the keys */
+  @media (max-height:500px){ #controls { display:none; } }
   /* phones in landscape: every row has to fit in ~340px */
   @media (max-height:440px){
     #logo .l1 { font-size:min(8vw,44px); } #logo .l2 { font-size:min(10vw,58px); }
@@ -344,8 +361,7 @@
     <div id="pressEnter">PRESS ENTER</div>
     <div id="selMountain" class="selRow"></div>
     <div id="selDiff" class="selRow"></div>
-    <div id="selDaily" class="dailyRow"></div>
-    <div id="selMulti" class="dailyRow multi"></div>
+    <div id="selCards"><div id="selDaily" class="dailyRow"></div><div id="selMulti" class="dailyRow multi"></div></div>
     <div id="foot"><a id="ghLink" href="https://github.com/pranshuparmar/downhill-mayhem" target="_blank" rel="noopener">★ github.com/pranshuparmar/downhill-mayhem</a><br>
       Fan-made tribute. Not affiliated with Sony. No original game assets used. · All geometry, textures &amp; audio generated at runtime · three.js r128 (MIT) bundled</div>
   </div>
@@ -927,7 +943,7 @@ const AudioSys={
 // from multiplayer.js the first time somebody asks for it; NET is the live
 // networked race and is null in every single-player moment, so every
 // `if(NET)` further down is simply skipped when you ride alone.
-const MP_BUILD=1;              // bump whenever multiplayer.js / trystero.min.js change (cache-buster)
+const MP_BUILD=2;              // bump whenever multiplayer.js / trystero.min.js change (cache-buster)
 let MP=null, NET=null, mpLoading=false;
 function isHuman(r){ return r.isPlayer||r.human; }
 // who an AI rider measures itself against: you — or, online, its assigned human
@@ -2309,6 +2325,19 @@ try{
 // challenge waiting (indicated, never blocked)
 function challengeActive(){ return !NET&&CHAL&&CHAL.seed===CUR_SEED&&CHAL.diff===DIFF_ID; }
 function chalCode(t){ return 'x-'+CUR_SEED+'-'+t.toFixed(2)+'-'+DIFF_ID; }
+// Game portals run us in a frame that may use neither the clipboard API nor
+// prompt(); the old copy command still works there, right after a click.
+function copyText(text,label,done){
+  const old=()=>{
+    const back=document.activeElement, box=document.createElement('textarea');
+    box.value=text; box.readOnly=true; box.style.cssText='position:fixed;top:0;left:0;opacity:0;user-select:text;-webkit-user-select:text';
+    document.body.appendChild(box); box.select();
+    let ok=false; try{ ok=document.execCommand('copy'); }catch(e){}
+    box.remove(); if(back&&back.focus) back.focus();
+    if(ok) done(); else prompt(label,text);
+  };
+  try{ navigator.clipboard.writeText(text).then(done,old); }catch(e){ old(); }
+}
 function challengeLink(t){
   const base=location.href.split('?')[0].split('#')[0];
   return base+'?c='+chalCode(t);
@@ -2815,8 +2844,7 @@ function initHud(){
     lastChallengeLink=challengeLink(player.finishTime);
     TRACK('challenge-copied');   // does the friend-to-friend loop actually happen
     const done=()=>{ btn.textContent='COPIED! PASTE IT ANYWHERE'; setTimeout(()=>btn.textContent='📋 CHALLENGE A FRIEND — SEND THIS RUN',2200); };
-    try{ navigator.clipboard.writeText(lastChallengeLink).then(done).catch(()=>{ prompt('Copy your challenge link:',lastChallengeLink); }); }
-    catch(_){ prompt('Copy your challenge link:',lastChallengeLink); }
+    copyText(lastChallengeLink,'Copy your challenge link:',done);
   });
   // selector rows: tap cycles forward; swapping never auto-starts a race
   const sm=document.getElementById('selMountain');
